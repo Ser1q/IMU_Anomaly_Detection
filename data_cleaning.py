@@ -48,7 +48,7 @@ print("Combined dataset shape:", merged_df.shape)
 print("Saved to imu_fall_detection_combined.csv")
 
 # Check
-df = pd.read_csv("imu_fall_detection_combined.csv")
+df = pd.read_csv("./cleaned datasets/imu_fall_detection_combined.csv")
 df.head()
 df.info()
 df.value_counts("Subject")
