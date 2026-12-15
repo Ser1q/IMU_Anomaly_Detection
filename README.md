@@ -1,90 +1,96 @@
-# RandomForest: Federated vs Centralized — IMU Fall Detection
+# Federated vs centralized Random Forest for IMU fall detection
 
-**Dataset:** 10 subjects · 63 IMU sensor channels · 128-row sliding windows (32-row stride)  
-**Held-out subject:** sub9 (leave-one-subject-out, never participates in training)  
-**Model params:** `n_estimators=100`, `max_depth=10`, `class_weight="balanced"`  
-**Date run:** 2026-04-29
+This repository compares a federated Random Forest, trained in Flower with one client per person, against a centralized Random Forest on wearable IMU data. Both models are tested on a person who never took part in training. The work was done as a research assistant in Prof. Adnan Yazici's group at Nazarbayev University.
 
----
+## Result
 
-## Results at a Glance
+Held-out subject: sub9, never used in training.
 
-| Metric | Centralized RF | Federated RF (FedForest) | Delta |
-|---|---|---|---|
-| **Held-out Accuracy** | **0.8956** | 0.8031 | −0.0925 |
-| **Held-out AUC** | **0.9516** | 0.8710 | −0.0806 |
-| Held-out Log-loss | **0.3068** | 0.5131 | +0.2063 |
-| Local / train Accuracy | 0.9818 | 0.8344 | — |
-| Local / train AUC | 0.9983 | 0.9617 | — |
-| Total trees in global model | 100 | 900 (9 × 100) | — |
-| Wall-clock time | ~16 s | ~586 s (20 rounds) | ~37× slower |
-| Raw data leaves device | Yes | **No** | — |
+| Metric | Centralized RF | Federated RF (FedForest) | Difference |
+|---|---:|---:|---:|
+| Accuracy | 0.8956 | 0.8031 | -0.0925 |
+| ROC-AUC | 0.9516 | 0.8710 | -0.0806 |
+| Log-loss | 0.3068 | 0.5131 | +0.2063 |
 
----
+Federated training lost about 9 percentage points of accuracy, 80.3% against 89.6%. Each client sees only one person's movements, so its trees do not learn how people differ from each other. The centralized model sees all nine training subjects at once.
 
-## Per-Round Federated Metrics
+## Setup
 
-All rounds stabilize after round 1 — this is expected behavior for tree pooling (see [Why Results Are Flat](#why-federated-results-are-flat)).
+Python 3.10 or later.
 
-| Round | Local Acc | Local AUC | Held-out Acc | Held-out AUC |
-|---|---|---|---|---|
-| 0 (init) | — | — | 0.7208 | 0.7874 |
+```bash
+git clone https://github.com/Ser1q/IMU_Anomaly_Detection.git
+cd IMU_Anomaly_Detection
+pip install pandas numpy scikit-learn openpyxl "flwr[simulation]"
+```
+
+## Data
+
+The data are IMU recordings from 10 subjects of daily activities, falls and near falls. The scripts expect each subject's Excel files in three folders:
+
+```
+raw dataset/
+  sub1/ ADLs/*.xlsx  Falls/*.xlsx  Near_Falls/*.xlsx
+  ...
+  sub10/
+```
+
+The raw files are not included in this repository.
+
+## How to run
+
+1. Merge the raw Excel files into one CSV:
+
+```bash
+python data_cleaning.py
+mkdir -p "cleaned datasets"
+mv imu_fall_detection_combined.csv "cleaned datasets/"
+```
+
+On the first run, `data_cleaning.py` saves the CSV and then stops with a file-not-found error, because its last lines read the CSV from `cleaned datasets/`. The CSV is already saved at that point, so move it and go on.
+
+2. Federated run in Flower:
+
+```bash
+python federated_fall_detection.py
+```
+
+It prints per-round accuracy and ROC-AUC on the clients and on the held-out subject.
+
+3. Centralized baseline. The script for the centralized numbers is not in this repository yet. That run fits one Random Forest with the same settings on all windows from the nine training subjects, with one scaler, and tests it on sub9.
+
+## Setup details
+
+| Setting | Value |
+|---|---|
+| Subjects | 10, one held out (sub9), 9 federated clients |
+| Input | 63 IMU channels, windows of 128 rows with a stride of 32 rows, flattened |
+| Label | 1 if most rows in the window come from a Falls or Near_Falls trial, else 0 |
+| Model | RandomForest, 100 trees, max_depth 10, class_weight balanced |
+| Federated aggregation | FedForest, the server pools every client's trees (9 x 100 = 900 trees) |
+| Rounds | 20 |
+| Scaling | centralized uses one scaler on all training windows, each federated client fits its own |
+
+## Why the federated result does not change after round 1
+
+A Random Forest has no weights to average. Each client grows the same trees every round from the same data and seed, so the pooled forest is identical from round 1 to round 20. The per-round table shows this.
+
+| Round | Client accuracy | Client ROC-AUC | Held-out accuracy | Held-out ROC-AUC |
+|---|---:|---:|---:|---:|
+| 0 (initial) | | | 0.7208 | 0.7874 |
 | 1 | 0.8344 | 0.9617 | 0.8031 | 0.8710 |
-| 2–20 | 0.8344 | 0.9617 | 0.8031 | 0.8710 |
+| 2 to 20 | 0.8344 | 0.9617 | 0.8031 | 0.8710 |
 
----
+## Limitations
 
-## Setup Differences
+- One held-out subject and one seed. The gap may differ for other people.
+- The comparison uses a tree model, which gains nothing from more rounds. A neural model with FedAvg is the next test.
+- `main.ipynb` is an earlier experiment on the same data, with trial-level features and a comparison of Random Forest, logistic regression and LLM predictions. It is not needed for the results above.
 
-|  | Centralized RF | Federated RF (FedForest) |
-|---|---|---|
-| Training data | All 9 subjects pooled, one fit | Per-subject local training, tree pooling at server |
-| Scaler | One global scaler on all training windows | Each client fits its own local scaler |
-| Trees in final model | 100 | 900 per round (9 clients × 100 trees each) |
-| Aggregation | — | FedForest: `estimators_` lists merged on server |
-| Framework | sklearn only | Flower (flwr) + Ray simulation |
-| Data privacy | Raw data centralized | Raw data stays on each client |
+## Files
 
----
-
-## Key Findings
-
-### 1. Centralized wins on generalization to unseen subjects
-
-The centralized model achieves **89.56% accuracy and 95.16% AUC** on sub9, versus **80.31% accuracy and 87.10% AUC** for FedForest. The gap (~9 pp accuracy, ~8 pp AUC) is the direct cost of data isolation. The centralized model trains on all 33,443 windows at once, letting the RF learn decision boundaries that span the full inter-subject variation. Each federated client only sees ~3,700 windows from a single subject (~11× less training data per client before pooling).
-
-### 2. Tree pooling does not close the centralized–federated gap
-
-FedForest assembles 900 trees (9 × 100) versus the centralized model's 100 trees. Despite having 9× more trees, the federated model underperforms. Quantity of trees does not compensate for the limited diversity in each client's training distribution — each tree was grown from one subject's biometric profile.
-
-### 3. Why federated results are flat after round 1 {#why-federated-results-are-flat}
-
-RandomForest is a non-parametric, non-iterative learner. Unlike neural networks, re-training on the same fixed data with the same random seed produces identical trees every round. Because no client changes its data between rounds and there is no global parameter fed back into local training (FedForest clients train from scratch each round), every round produces an identical pool of trees. This is not a bug — it reflects that RF has no gradient-based update rule to improve from communication.
-
-**Implication for research:** If iterative improvement is needed, consider:
-- Growing more trees per round and sub-sampling differently each round (vary `random_state` per round)
-- Switching to gradient-boosted trees with a federated boosting protocol (e.g., FedXGBoost)
-- Keeping the federated architecture but switching to a neural model (CNN, MLP) that genuinely benefits from round-to-round weight refinement
-
-### 4. Large gap between local and held-out metrics
-
-| Split | Federated | Centralized |
-|---|---|---|
-| Local / train | acc=0.8344 · AUC=0.9617 | acc=0.9818 · AUC=0.9983 |
-| Held-out (sub9) | acc=0.8031 · AUC=0.8710 | acc=0.8956 · AUC=0.9516 |
-
-Both models degrade on the unseen subject, confirming that fall detection is highly subject-dependent. The centralized model is better at bridging this gap because it sees the full inter-subject variance during training.
-
-### 5. Privacy vs. performance trade-off
-
-FedForest achieves ~80% accuracy without any raw data leaving the client devices. Depending on the use case (clinical wearables, regulated health data), this trade-off may be acceptable or even required. The ~9 pp accuracy cost is the concrete privacy premium in this dataset.
-
----
-
-## Recommendations
-
-1. **Use centralized RF as the upper-bound baseline** when data sharing is permitted and performance is the priority.
-2. **Use FedForest when data privacy is non-negotiable** — 80% accuracy / 87% AUC on an unseen subject is still a useful detector.
-3. **Do not run FedForest for more than 1–2 rounds** with a fixed random seed — additional rounds add computation with zero improvement.
-4. **To improve federated performance**, vary `random_state` each round or increase `N_ESTIMATORS` per client to introduce diversity across rounds.
-5. **Consider a federated CNN/MLP** (prior v4 of this codebase) if iterative inter-round improvement is required — neural models genuinely benefit from weight averaging across rounds.
+```
+data_cleaning.py             merges raw Excel files into one CSV
+federated_fall_detection.py  Flower simulation of the federated Random Forest
+main.ipynb                   earlier trial-level experiment
+```
